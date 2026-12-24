@@ -6,7 +6,7 @@
   'use strict';
 
   var CFG = window.FG_CONFIG || {};
-  var VERSION = '1.0';
+  var VERSION = '1.1';
 
   /* ================================================================ */
   /* Speicher auf dem Handy                                           */
@@ -60,7 +60,7 @@
     q: [],              // Einträge, die noch übertragen werden müssen
     view: 'laden',
     erfolg: null,
-    t: null, a: null, f: null, k: null,
+    t: null, a: null, f: null, k: null, endeFuer: '',
     uebersicht: null, jahr: null,
     stornoFuer: '', bezahltFuer: '', alleLetzten: false,
     neueLinks: {},
@@ -85,6 +85,26 @@
     return praefix + u;
   }
   function kopie(o) { return JSON.parse(JSON.stringify(o)); }
+
+  var RHYTHMEN = [
+    { wert: 'monatlich', chip: 'Jeden Monat', text: 'jeden Monat', monate: 1 },
+    { wert: 'vierteljährlich', chip: 'Alle 3 Monate', text: 'alle 3 Monate', monate: 3 },
+    { wert: 'halbjährlich', chip: 'Alle 6 Monate', text: 'alle 6 Monate', monate: 6 },
+    { wert: 'jährlich', chip: 'Jedes Jahr', text: 'jedes Jahr', monate: 12 }
+  ];
+  function rhythmus(wert) { return RHYTHMEN.filter(function (r) { return r.wert === wert; })[0] || RHYTHMEN[0]; }
+  // Abbuchungstage ab Beginn bis "bis" (wie in der Tabelle berechnet)
+  function faelligkeiten(beginn, monate, bis) {
+    var b = beginn.split('-').map(Number), tag = b[2], out = [];
+    for (var k = 0; k < 1200; k++) {
+      var m0 = (b[1] - 1) + k * monate, j = b[0] + Math.floor(m0 / 12), m = m0 % 12 + 1;
+      var letzter = new Date(Date.UTC(j, m, 0)).getUTCDate();
+      var iso = j + '-' + zwei(m) + '-' + zwei(Math.min(tag, letzter));
+      if (iso > bis) break;
+      out.push(iso);
+    }
+    return out;
+  }
 
   function h(tag, props) {
     var el = document.createElement(tag);
@@ -271,6 +291,22 @@
   }
   function kundeName(nr) { var k = kunden().filter(function (x) { return x.nr === nr; })[0]; return k ? k.name : ''; }
 
+  function vertraege() {
+    var liste = S.d && S.d.vertraege ? kopie(S.d.vertraege) : [];
+    liste.forEach(function (v) {
+      var ende = S.q.filter(function (x) { return x.typ === 'vertragEnde' && x.daten.nr === v.nr; })[0];
+      if (ende) { v.endeWartet = ende.daten.ende; }
+    });
+    S.q.filter(function (x) { return x.typ === 'vertrag'; }).forEach(function (x) {
+      var d = x.daten, anteil = zahl(d.anteil) || 100;
+      var heute_ = heute(), kommend = faelligkeiten(d.beginn, rhythmus(d.rhythmus).monate, (Number(heute_.slice(0, 4)) + 5) + heute_.slice(4)).filter(function (i) { return i > heute_; });
+      liste.push({ vorgang: x, nr: x.id, wofuer: d.wofuer, kategorie: d.kategorie, voll: d.betrag, anteil: anteil, betrag: rund(d.betrag * anteil / 100),
+        rhythmus: d.rhythmus, beginn: d.beginn, ende: d.ende, naechste: kommend[0] || '' });
+    });
+    return liste;
+  }
+  function proMonat(v) { return v.betrag / rhythmus(v.rhythmus).monate; }
+
   function offeneStorno(art, nr) { return S.q.filter(function (v) { return v.typ === 'storno' && v.daten.art === art && v.daten.nr === nr; })[0]; }
   function offenesBezahlt(nr) { return S.q.filter(function (v) { return v.typ === 'bezahlt' && v.daten.nr === nr; })[0]; }
 
@@ -309,7 +345,7 @@
 
   function zu(view) {
     var t = document.querySelector('.toast'); if (t && !t.classList.contains('fehler')) t.remove();
-    S.view = view; S.stornoFuer = ''; S.bezahltFuer = ''; render(); window.scrollTo(0, 0);
+    S.view = view; S.stornoFuer = ''; S.bezahltFuer = ''; S.endeFuer = ''; render(); window.scrollTo(0, 0);
   }
 
   // Nach einer Übertragung im Hintergrund: Formulare nicht neu aufbauen (sonst springt der Cursor)
@@ -345,13 +381,13 @@
   function render() {
     var y = window.scrollY;
     var app = document.getElementById('app');
-    var titel = { termin: 'Termin erledigt', ausgabe: 'Ausgabe', fahrt: 'Fahrt', uebersicht: 'Jahresübersicht', offene: 'Offene Zahlungen', kunden: 'Kundinnen & Kunden', kunde: 'Kundin bearbeiten', erfolg: 'Gespeichert' }[S.view];
+    var titel = { termin: 'Termin erledigt', ausgabe: 'Ausgabe', fahrt: 'Fahrt', uebersicht: 'Jahresübersicht', offene: 'Offene Zahlungen', kunden: 'Kundinnen & Kunden', kunde: 'Kundin bearbeiten', erfolg: 'Gespeichert', vertraege: 'Verträge' }[S.view];
     var startseite = S.view === 'home' || S.view === 'pin' || S.view === 'laden';
     var zurueck = !startseite ? h('button', { class: 'zurueck', onclick: function () { zu(S.view === 'kunde' ? 'kunden' : 'home'); } }, '‹ Zurück') : null;
     var kopfInhalt = startseite ?
       [h('h1', null, 'Fuß Glück'), h('img', { class: 'logo', src: 'icons/logo-fuesse.png', alt: '' })] :
       [zurueck, h('h1', { class: 'seite' }, titel)];
-    var inhalt = ({ laden: function () { return h('p', { class: 'klein' }, 'Lade …'); }, pin: viewPin, home: viewHome, termin: viewTermin, ausgabe: viewAusgabe, fahrt: viewFahrt, uebersicht: viewUebersicht, offene: viewOffene, kunden: viewKunden, kunde: viewKunde, erfolg: viewErfolg })[S.view]();
+    var inhalt = ({ laden: function () { return h('p', { class: 'klein' }, 'Lade …'); }, pin: viewPin, home: viewHome, termin: viewTermin, ausgabe: viewAusgabe, fahrt: viewFahrt, uebersicht: viewUebersicht, offene: viewOffene, kunden: viewKunden, kunde: viewKunde, erfolg: viewErfolg, vertraege: viewVertraege })[S.view]();
     app.replaceChildren(
       h('header', null, h('div', { class: 'kopf' }, kopfInhalt), S.view !== 'pin' && S.view !== 'laden' ? statusLeiste() : null),
       h('main', null, inhalt)
@@ -425,9 +461,18 @@
       ),
       offene.length ? h('button', { class: 'knopf hell', onclick: function () { zu('offene'); } },
         offene.length === 1 ? '1 offene Überweisung, ' + euro(offenSumme) : offene.length + ' offene Überweisungen, ' + euro(offenSumme)) : null,
+      vertragsKnopf(),
       h('h3', null, 'Zuletzt eingetragen'),
       eintragsListe()
     ];
+  }
+
+  function vertragsKnopf() {
+    var v = vertraege().filter(function (x) { return !x.endeWartet && x.naechste; });
+    if (!v.length) return h('button', { class: 'knopf leise', onclick: neuerVertrag }, 'Regelmäßige Ausgabe anlegen (z. B. Handyvertrag)');
+    var summe = v.reduce(function (s, x) { return s + proMonat(x); }, 0);
+    return h('button', { class: 'knopf hell', onclick: function () { zu('vertraege'); } },
+      (v.length === 1 ? '1 laufender Vertrag' : v.length + ' laufende Verträge') + ', ' + euro(summe) + ' im Monat');
   }
 
   function eintragsListe() {
@@ -482,7 +527,8 @@
     else if (e.stornoWartet) tags.push(h('span', { class: 'tag wartet' }, 'Storno wartet'));
     else if (e.art === 'einnahme' && e.bezahltWartet) tags.push(h('span', { class: 'tag wartet' }, 'bezahlt, wartet'));
     else if (e.art === 'einnahme' && !e.bezahlt) tags.push(h('span', { class: 'tag offen' }, 'offen'));
-    if (e.art === 'ausgabe' && e.kategorie) tags.push(h('span', { class: 'tag' }, e.kategorie));
+    if (e.art === 'ausgabe' && e.vertrag) tags.push(h('span', { class: 'tag' }, 'Vertrag, automatisch'));
+    else if (e.art === 'ausgabe' && e.kategorie) tags.push(h('span', { class: 'tag' }, e.kategorie));
     var link = S.neueLinks[schluessel] || e.link;
     if (!e.storniert && !e.stornoWartet) {
       if (e.art === 'einnahme') {
@@ -676,9 +722,10 @@
   /* Ausgabe                                                          */
   /* ================================================================ */
   function neueAusgabe() {
-    S.a = { datei: null, datum: heute(), wofuer: '', betrag: '', kategorie: '', nd: String(S.d.einstellungen.nd) };
+    S.a = { wie: 'einmalig', datei: null, datum: heute(), wofuer: '', betrag: '', kategorie: '', nd: String(S.d.einstellungen.nd), anteil: '100', ende: '' };
     zu('ausgabe');
   }
+  function neuerVertrag() { neueAusgabe(); S.a.wie = 'monatlich'; render(); }
 
   function dateiLesen(file) {
     return new Promise(function (ok, nein) {
@@ -707,6 +754,7 @@
 
   function viewAusgabe() {
     var a = S.a, d = S.d;
+    var regel = a.wie !== 'einmalig';
     var dateiInput = h('input', { type: 'file', accept: 'image/*,application/pdf', 'aria-label': 'Beleg auswählen' });
     dateiInput.addEventListener('change', function () {
       var file = dateiInput.files && dateiInput.files[0];
@@ -718,40 +766,85 @@
       h('div', { class: 'karte' },
         a.datei.vorschau ? h('img', { class: 'vorschau', src: a.datei.vorschau, alt: 'Vorschau des Belegs' }) : h('b', null, 'PDF: ' + a.datei.name),
         h('button', { class: 'mini', style: 'margin-top:10px', onclick: function () { a.datei = null; render(); } }, 'Anderen Beleg wählen')) :
-      h('div', { class: 'knopf hell datei-knopf', style: 'margin-top:4px' }, 'Beleg fotografieren oder auswählen', dateiInput);
+      h('div', { class: 'knopf hell datei-knopf', style: 'margin-top:4px' }, regel ? 'Vertrag fotografieren (optional)' : 'Beleg fotografieren oder auswählen', dateiInput);
 
-    var istAnlage = a.kategorie === 'Geräte & Werkzeug' && zahl(a.betrag) > d.einstellungen.grenze;
+    var wieChips = [{ wert: 'einmalig', chip: 'Einmalig' }].concat(RHYTHMEN).map(function (r) {
+      var an = a.wie === r.wert;
+      return h('button', { class: 'chip' + (an ? ' an' : ''), 'aria-pressed': an ? 'true' : 'false', onclick: function () {
+        a.wie = r.wert;
+        if (r.wert !== 'einmalig' && a.kategorie === 'Geräte & Werkzeug') a.kategorie = '';
+        render();
+      } }, r.chip);
+    });
+
+    var istAnlage = !regel && a.kategorie === 'Geräte & Werkzeug' && zahl(a.betrag) > d.einstellungen.grenze;
     var ndHinweis = h('div', { id: 'nd-hinweis' });
     function hinweisAktualisieren() {
-      var an = a.kategorie === 'Geräte & Werkzeug' && zahl(a.betrag) > d.einstellungen.grenze;
+      var an = !regel && a.kategorie === 'Geräte & Werkzeug' && zahl(a.betrag) > d.einstellungen.grenze;
       ndHinweis.replaceChildren(an ? h('div', { class: 'hinweis' },
         h('b', null, 'Teures Gerät: '), 'Über ' + euro(d.einstellungen.grenze) + ' wird der Betrag über mehrere Jahre verteilt abgesetzt (Abschreibung). Die App rechnet das automatisch.',
         feldZahl('Nutzungsdauer in Jahren', a, 'nd', 'Vorschlag aus den Einstellungen. Im Zweifel bei der Steuerberatung nachfragen.')) : []);
     }
     hinweisAktualisieren();
 
-    var kategorieChips = d.kategorien.map(function (k) {
+    var kategorieChips = d.kategorien.filter(function (k) { return !regel || k.name !== 'Geräte & Werkzeug'; }).map(function (k) {
       var an = a.kategorie === k.name;
       return h('button', { class: 'chip block' + (an ? ' an' : ''), 'aria-pressed': an ? 'true' : 'false', onclick: function () { a.kategorie = k.name; render(); } },
         k.name, h('small', null, k.hinweis));
     });
 
+    // Bei einem Vertrag: Wie viele Abbuchungen trägt die App gleich nach?
+    var nachtragEl = h('div', { class: 'klein', style: 'margin-top:6px' });
+    function nachtragAktualisieren() {
+      if (!regel || !a.datum) { nachtragEl.textContent = ''; return; }
+      var bis = a.ende && a.ende < heute() ? a.ende : heute();
+      var n = a.datum <= bis ? faelligkeiten(a.datum, rhythmus(a.wie).monate, bis).length : 0;
+      nachtragEl.textContent = n > 1 ? 'Das Datum liegt zurück: Die App trägt die ' + n + ' Abbuchungen bis heute gleich mit ein.' :
+        n === 1 ? 'Die erste Abbuchung wird gleich eingetragen, die nächsten dann automatisch.' :
+        'Die App trägt jede Abbuchung an ihrem Tag automatisch ein.';
+    }
+    nachtragAktualisieren();
+    var datumFeld = feldDatum(regel ? 'Erste Abbuchung am' : 'Datum auf dem Beleg', a, 'datum');
+    datumFeld[1].addEventListener('change', nachtragAktualisieren);
+
+    var anteilTeil = null, endeTeil = null, anteilText = null;
+    if (regel) {
+      var anteilEl = h('div', { class: 'klein', style: 'margin-top:6px' });
+      anteilText = function () {
+        var p = zahl(a.anteil) || 100, b = zahl(a.betrag);
+        anteilEl.textContent = p < 100 && b > 0 ? 'Gebucht werden ' + euro(rund(b * p / 100)) + ' pro Abbuchung.' :
+          'Zum Beispiel beim privaten Handy, das auch geschäftlich genutzt wird: nur den geschäftlichen Anteil, etwa 50 %.';
+      };
+      anteilText();
+      anteilTeil = [feldZahl('Davon geschäftlich (%)', a, 'anteil', null, { inputmode: 'numeric' }, anteilText), anteilEl];
+      var endeFeld = feldDatum('Endet am (optional)', a, 'ende');
+      endeFeld[1].addEventListener('change', nachtragAktualisieren);
+      endeTeil = [endeFeld, h('div', { class: 'klein', style: 'margin-top:6px' }, 'Leer lassen, wenn der Vertrag weiterläuft. Beenden geht später auch unter „Verträge“.')];
+    }
+
     return [
-      h('label', { class: 'feld' }, 'Beleg'),
+      h('label', { class: 'feld', style: 'margin-top:4px' }, 'Wie oft wird bezahlt?'),
+      h('div', { class: 'chips' }, wieChips),
+      regel ? h('p', { class: 'klein', style: 'margin-top:10px' }, 'Für Abbuchungen wie Handy, Versicherung oder Software: Einmal anlegen, dann wird jede Abbuchung automatisch als Ausgabe eingetragen.') : null,
+      h('label', { class: 'feld' }, regel ? 'Vertrag oder erste Rechnung' : 'Beleg'),
       belegTeil,
-      feldDatum('Datum auf dem Beleg', a, 'datum'),
-      feldText('Wofür / wo gekauft', a, 'wofuer', { placeholder: 'z. B. Desinfektionsmittel, dm' }),
-      feldZahl('Betrag (so wie auf dem Beleg, inkl. MwSt.)', a, 'betrag', null, { inputmode: 'decimal', placeholder: 'z. B. 23,80' }, hinweisAktualisieren),
+      datumFeld,
+      nachtragEl,
+      feldText(regel ? 'Wofür' : 'Wofür / wo gekauft', a, 'wofuer', { placeholder: regel ? 'z. B. Handyvertrag Telekom' : 'z. B. Desinfektionsmittel, dm' }),
+      feldZahl(regel ? 'Betrag pro Abbuchung (inkl. MwSt.)' : 'Betrag (so wie auf dem Beleg, inkl. MwSt.)', a, 'betrag', null, { inputmode: 'decimal', placeholder: 'z. B. 23,80' }, function () { hinweisAktualisieren(); if (anteilText) anteilText(); }),
+      anteilTeil,
       h('label', { class: 'feld' }, 'Kategorie'),
       h('div', { class: 'chips' }, kategorieChips),
       ndHinweis,
-      !a.datei ? h('p', { class: 'klein', style: 'margin-top:14px' }, 'Tipp: Den Papierbeleg trotzdem im Ordner aufheben (8 Jahre).') : null,
-      h('button', { class: 'knopf', id: 'ausgabe-speichern', onclick: ausgabeSpeichern }, istAnlage ? 'Gerät speichern' : 'Ausgabe speichern')
+      endeTeil,
+      !a.datei && !regel ? h('p', { class: 'klein', style: 'margin-top:14px' }, 'Tipp: Den Papierbeleg trotzdem im Ordner aufheben (8 Jahre).') : null,
+      h('button', { class: 'knopf', id: 'ausgabe-speichern', onclick: ausgabeSpeichern }, regel ? 'Vertrag speichern' : (istAnlage ? 'Gerät speichern' : 'Ausgabe speichern'))
     ];
   }
 
   function ausgabeSpeichern() {
     var a = S.a;
+    if (a.wie !== 'einmalig') { vertragSpeichern(); return; }
     if (!a.wofuer.trim()) { toast('Bitte eintragen, wofür das Geld ausgegeben wurde.', true); return; }
     if (!(zahl(a.betrag) > 0)) { toast('Bitte den Betrag eintragen.', true); return; }
     if (!a.kategorie) { toast('Bitte eine Kategorie antippen.', true); return; }
@@ -763,6 +856,71 @@
         S.erfolg = { art: 'ausgabe', id: v.id, titel: euro(betrag) + ' gespeichert', text: a.kategorie + (a.datei ? ', mit Beleg.' : ', ohne Foto.'), linkFeld: 'beleg', linkText: 'Beleg ansehen' };
         zu('erfolg');
       }).catch(speicherFehler);
+  }
+
+  function vertragSpeichern() {
+    var a = S.a;
+    if (!a.wofuer.trim()) { toast('Bitte eintragen, wofür der Vertrag ist.', true); return; }
+    if (!(zahl(a.betrag) > 0)) { toast('Bitte den Betrag eintragen.', true); return; }
+    if (!a.kategorie) { toast('Bitte eine Kategorie antippen.', true); return; }
+    if (!a.datum) { toast('Bitte das Datum der ersten Abbuchung eintragen.', true); return; }
+    var anteil = Math.round(zahl(a.anteil) || 100);
+    if (anteil < 1 || anteil > 100) { toast('Der geschäftliche Anteil muss zwischen 1 und 100 % liegen.', true); return; }
+    if (a.ende && a.ende < a.datum) { toast('Das Ende liegt vor der ersten Abbuchung.', true); return; }
+    var betrag = zahl(a.betrag), r = rhythmus(a.wie);
+    eintragen('vertrag', { wofuer: a.wofuer, betrag: betrag, anteil: anteil, kategorie: a.kategorie, rhythmus: a.wie, beginn: a.datum, ende: a.ende || '',
+      datei: a.datei ? { name: a.datei.name, mime: a.datei.mime, data: a.datei.data } : null })
+      .then(function (v) {
+        S.erfolg = { art: 'vertrag', id: v.id, titel: 'Vertrag gespeichert',
+          text: a.wofuer + ': ' + euro(rund(betrag * anteil / 100)) + ' ' + r.text + ' ab ' + datumDe(a.datum) + '. Jede Abbuchung wird automatisch als Ausgabe eingetragen.' };
+        zu('erfolg');
+      }).catch(speicherFehler);
+  }
+
+  /* ================================================================ */
+  /* Verträge                                                         */
+  /* ================================================================ */
+  function viewVertraege() {
+    var liste = vertraege();
+    var summe = liste.filter(function (v) { return !v.endeWartet && v.naechste; }).reduce(function (s, v) { return s + proMonat(v); }, 0);
+    return [
+      h('p', { class: 'klein' }, 'Diese Ausgaben trägt die App bei jeder Abbuchung automatisch ein. Sie zählen ganz normal in der Übersicht mit.'),
+      liste.length ? h('div', { class: 'summe', style: 'margin-top:8px' }, h('span', null, 'Zusammen im Monat'), h('b', null, euro(summe))) : null,
+      h('ul', { class: 'liste', style: 'margin-top:12px' }, liste.map(function (v) {
+        var r = rhythmus(v.rhythmus), aktionen = [], extra = null, tags = [];
+        if (v.vorgang) {
+          tags.push(h('span', { class: 'tag ' + (v.vorgang.status === 'fehler' ? 'fehler' : 'wartet') }, v.vorgang.status === 'fehler' ? 'nicht gespeichert' : 'wartet auf Internet'));
+          if (v.vorgang.status === 'fehler') extra = h('div', { class: 'hinweis fehler', style: 'margin:10px 0 0' }, v.vorgang.fehler);
+          if (!S.sync.unterwegs[v.vorgang.id]) aktionen.push(h('button', { class: 'mini', onclick: function () { vorgangVerwerfen(v.vorgang.id); } }, 'Löschen'));
+        } else if (v.endeWartet) {
+          tags.push(h('span', { class: 'tag wartet' }, 'endet am ' + datumDe(v.endeWartet) + ', wartet'));
+        } else {
+          if (v.link) aktionen.push(h('a', { class: 'mini', href: v.link, target: '_blank', rel: 'noopener' }, 'Vertrag ansehen'));
+          if (S.endeFuer === v.nr) {
+            var wann = { datum: heute() };
+            extra = h('div', { class: 'karte', style: 'background:var(--salbei)' },
+              h('p', { class: 'klein' }, 'Ab dem Tag nach diesem Datum wird nichts mehr eingetragen. Bisherige Abbuchungen bleiben.'),
+              feldDatum('Letzter Tag des Vertrags', wann, 'datum'),
+              h('div', { class: 'zeile', style: 'margin-top:10px' },
+                h('button', { class: 'mini voll', onclick: function () {
+                  S.endeFuer = '';
+                  eintragen('vertragEnde', { nr: v.nr, ende: wann.datum }).then(function () { render(); toast('Vertrag beendet.'); }).catch(speicherFehler);
+                } }, 'Vertrag beenden'),
+                h('button', { class: 'mini', onclick: function () { S.endeFuer = ''; render(); } }, 'Abbrechen')));
+          } else if (v.naechste) {
+            aktionen.push(h('button', { class: 'mini', onclick: function () { S.endeFuer = v.nr; render(); } }, 'Beenden'));
+          }
+        }
+        return h('li', { class: v.vorgang ? (v.vorgang.status === 'fehler' ? 'hatfehler' : 'wartet') : '' },
+          h('div', { class: 'oben' }, h('span', { class: 'titel' }, h('span', { class: 'punkt marke-ausgabe', 'aria-hidden': 'true' }), v.wofuer), h('span', { class: 'betrag' }, euro(v.betrag))),
+          h('div', { class: 'klein' }, r.text.charAt(0).toUpperCase() + r.text.slice(1) + (v.anteil < 100 ? ', ' + v.anteil + ' % von ' + euro(v.voll) : '') + ', ' + v.kategorie),
+          h('div', { class: 'klein' }, v.naechste ? 'Nächste Abbuchung: ' + datumDe(v.naechste) : 'Keine weitere Abbuchung', v.ende ? ' · endet ' + datumDe(v.ende) : '', tags),
+          aktionen.length ? h('div', { class: 'aktionen' }, aktionen) : null,
+          extra);
+      })),
+      !liste.length ? h('p', { class: 'klein' }, 'Noch keine Verträge angelegt.') : null,
+      h('button', { class: 'knopf', onclick: neuerVertrag }, '+ Neuer Vertrag')
+    ];
   }
 
   /* ================================================================ */
@@ -800,12 +958,12 @@
   /* ================================================================ */
   function viewErfolg() {
     var e = S.erfolg;
-    var nochmal = { termin: ['Nächster Termin', neuerTermin], ausgabe: ['Weitere Ausgabe', neueAusgabe], fahrt: ['Weitere Fahrt', neueFahrt] }[e.art];
+    var nochmal = { termin: ['Nächster Termin', neuerTermin], ausgabe: ['Weitere Ausgabe', neueAusgabe], fahrt: ['Weitere Fahrt', neueFahrt], vertrag: ['Alle Verträge ansehen', function () { zu('vertraege'); }] }[e.art];
     var fertig = S.ergebnisse[e.id];
     var v = S.q.filter(function (x) { return x.id === e.id; })[0];
     var zustand;
     if (fertig) {
-      zustand = h('div', { class: 'hinweis ruhig' }, 'In der Tabelle gespeichert' + (fertig.nr ? ' als Nr. ' + fertig.nr : '') + '.');
+      zustand = h('div', { class: 'hinweis ruhig' }, 'In der Tabelle gespeichert' + (fertig.nr ? ' als Nr. ' + fertig.nr : '') + '.' + (e.art === 'vertrag' ? ' Fällige Abbuchungen sind schon eingetragen.' : ''));
     } else if (v && v.status === 'fehler') {
       zustand = h('div', { class: 'hinweis fehler' }, 'Nicht gespeichert: ' + v.fehler);
     } else {

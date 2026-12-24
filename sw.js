@@ -1,6 +1,6 @@
 // Service Worker: hält die App auf dem Handy bereit, damit sie auch ohne Internet startet.
 // Bei jeder neuen Version der App hier die Nummer erhöhen.
-const VERSION = 'fg-1';
+const VERSION = 'fg-2';
 const DATEIEN = [
   './',
   'index.html',
